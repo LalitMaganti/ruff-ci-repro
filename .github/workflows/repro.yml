@@ -1,0 +1,48 @@
+name: CI build waste repro (ruff cargo fuzz build)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [before, after]
+        mode: [untraced, traced]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FLAGS: ${{ matrix.variant == 'after' && '--codegen-units 16' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Runner hardware
+        run: nproc; free -g | head -2; lscpu | grep -E 'Model name|Thread|Core|Socket'
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: ./.github/actions/setup-ruff-workspace
+      - name: Cold build (all dependencies)
+        shell: bash
+        run: |
+          start=$(date +%s.%N)
+          uv run --only-dev cargo fuzz build -s none $FLAGS
+          echo "COLD ${{ matrix.variant }} $(echo "$(date +%s.%N) - $start" | bc)" | tee -a timings.txt
+      - name: Touch workspace crates (rust-cache keeps only dependencies)
+        shell: bash
+        run: |
+          find crates fuzz -name '*.rs' -path '*/src/*' -exec touch {} +
+      - name: Warm-dependency build (untraced, timed)
+        if: matrix.mode == 'untraced'
+        shell: bash
+        run: |
+          start=$(date +%s.%N)
+          uv run --only-dev cargo fuzz build -s none $FLAGS
+          echo "WARM ${{ matrix.variant }} $(echo "$(date +%s.%N) - $start" | bc)" | tee -a timings.txt
+          cat timings.txt
+      - uses: LalitMaganti/buildprof@v0.3.0
+        if: matrix.mode == 'traced'
+        with:
+          artifact-name: ruff-fuzz-${{ matrix.variant }}-${{ github.run_attempt }}
+          command: uv run --only-dev cargo fuzz build -s none ${{ env.FLAGS }}
